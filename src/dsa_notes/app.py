@@ -66,7 +66,13 @@ class DsaNotesApp(App):
         super().__init__()
         self.cfg = config
         self.problems = load_catalogue()
-        self.client = LLMClient(config.api_base_url, config.api_key, config.model)
+        self.client = LLMClient(
+            config.api_base_url,
+            config.api_key,
+            config.model,
+            fallback_models=config.fallback_models,
+            on_event=lambda message: self.call_from_thread(self._say, message),
+        )
         self.draft: Draft | None = None
         self.pending: Callable[[str], None] | None = None
         self.busy = False
@@ -263,6 +269,7 @@ class DsaNotesApp(App):
         if self.cfg.notes_dir.exists():
             notes_state = "git repo" if sync.is_repo(self.cfg.notes_dir) else "folder, not a git repo"
         files = solutions.list_solution_files(self.cfg.solutions_dir)
+        fallback_state = ", ".join(self.cfg.fallback_models) or "none"
         draft_state = (
             f"{self.draft.kind} draft open (not saved)" if self.draft else "no draft"
         )
@@ -271,6 +278,7 @@ class DsaNotesApp(App):
             f"Config: {self.cfg.config_path}\n"
             f"API key: {self.cfg.key_path} ({key_state})\n"
             f"Model: {self.cfg.model}\n"
+            f"Fallback models: {fallback_state}\n"
             f"API base URL: {self.cfg.api_base_url}\n"
             f"Notes dir: {self.cfg.notes_dir} ({notes_state})\n"
             f"Solutions dir: {self.cfg.solutions_dir} ({len(files)} files)\n"

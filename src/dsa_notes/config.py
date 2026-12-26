@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 import stat
 import tomllib
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 DEFAULT_BASE_URL = "https://opencode.ai/inference/openai/v1"
@@ -38,6 +38,7 @@ class Config:
     model: str
     api_key: str
     config_dir: Path
+    fallback_models: list[str] = field(default_factory=list)
 
     @property
     def config_path(self) -> Path:
@@ -107,11 +108,23 @@ def load_config(config_dir: Path | None = None) -> Config:
     if key_path.exists():
         api_key = key_path.read_text(encoding="utf-8").strip()
 
+    model = str(data.get("model") or DEFAULT_MODEL)
+    raw_fallbacks = data.get("fallback_models") or []
+    if isinstance(raw_fallbacks, str):
+        raw_fallbacks = raw_fallbacks.split(",")
+    fallback_models: list[str] = []
+    if isinstance(raw_fallbacks, list):
+        for item in raw_fallbacks:
+            name = str(item).strip()
+            if name and name != model and name not in fallback_models:
+                fallback_models.append(name)
+
     return Config(
         notes_dir=Path(str(data["notes_dir"])).expanduser(),
         solutions_dir=Path(str(data["solutions_dir"])).expanduser(),
         api_base_url=str(data.get("api_base_url") or DEFAULT_BASE_URL).rstrip("/"),
-        model=str(data.get("model") or DEFAULT_MODEL),
+        model=model,
         api_key=api_key,
         config_dir=cfg_dir,
+        fallback_models=fallback_models,
     )

@@ -43,6 +43,7 @@ notes_dir = "$NOTES_DIR"
 solutions_dir = "$SOLUTIONS_DIR"
 api_base_url = "https://generativelanguage.googleapis.com/v1beta/openai"
 model = "gemini-3.5-flash"
+fallback_models = ["gemini-flash-lite-latest", "gemini-3.1-flash-lite"]
 EOF
   chmod 600 "$CONFIG_DIR/config.toml"
   say "Wrote $CONFIG_DIR/config.toml"

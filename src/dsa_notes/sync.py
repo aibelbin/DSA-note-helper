@@ -40,6 +40,14 @@ def pull(repo: Path, timeout: int = 60) -> SyncResult:
     if remote.returncode != 0 or not remote.stdout.strip():
         return SyncResult(False, f"Notes repo has no remote: {repo}")
     try:
+        status = _git(repo, "status", "--porcelain", timeout=timeout)
+        if status.returncode == 0 and status.stdout.strip():
+            add = _git(repo, "add", "-A", timeout=timeout)
+            if add.returncode != 0:
+                return SyncResult(False, f"git add failed: {_err_text(add)}")
+            commit = _git(repo, "commit", "-m", "notes: local edits", timeout=timeout)
+            if commit.returncode != 0 and "nothing to commit" not in _err_text(commit).lower():
+                return SyncResult(False, f"could not commit local notes: {_err_text(commit)}")
         proc = _git(repo, "pull", "--rebase", timeout=timeout)
     except subprocess.TimeoutExpired:
         return SyncResult(False, "git pull timed out")

@@ -83,9 +83,12 @@ notes_dir = "/Users/<you>/dsa-notes"
 solutions_dir = "/Users/<you>/Documents/Code/neetcode"
 api_base_url = "https://generativelanguage.googleapis.com/v1beta/openai"
 model = "gemini-3.5-flash"
+fallback_models = ["gemini-flash-lite-latest", "gemini-3.1-flash-lite"]
 ```
 
 The provider is config only. Any OpenAI-compatible endpoint works: change `api_base_url` and `model`, no code change.
+
+`fallback_models` is optional. If the main model is busy or fails with a temporary error (HTTP 429, 500, 503, timeout), the app logs it and tries the next model in the list right away, in order. If the main model returns a bad key or a bad request, it does not fall back.
 
 Put your API key (one line, no extra text) in `~/.config/dsa-notes/api_key`:
 
