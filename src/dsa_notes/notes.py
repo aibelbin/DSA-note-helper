@@ -9,6 +9,7 @@ from pathlib import Path
 from .catalogue import Problem, categories
 
 INDEX_NAME = "NeetCode 150.md"
+OVERALL_NAME = "Overall.md"
 
 
 def _quote(value: str) -> str:
@@ -48,6 +49,58 @@ def topic_frontmatter(category: str) -> str:
     ) + "\n"
 
 
+def overall_frontmatter() -> str:
+    return "\n".join(
+        [
+            "---",
+            "type: overall",
+            "tags: [dsa/neetcode150]",
+            "---",
+        ]
+    ) + "\n"
+
+
+def overall_initial_text() -> str:
+    return (
+        overall_frontmatter()
+        + "\n# Overall tips and tricks\n\n"
+        + "General notes that are not tied to one problem.\n\n"
+        + "## Tips and tricks\n"
+    )
+
+
+def ensure_overall_note(notes_dir: Path) -> Path:
+    path = notes_dir / OVERALL_NAME
+    if not path.is_file():
+        notes_dir.mkdir(parents=True, exist_ok=True)
+        path.write_text(overall_initial_text(), encoding="utf-8")
+    return path
+
+
+def append_overall_tip(notes_dir: Path, tip: str) -> Path:
+    """Add one bullet to the Tips and tricks section of Overall.md."""
+    clean = " ".join(tip.split())
+    if not clean:
+        raise ValueError("No tip text given.")
+    path = ensure_overall_note(notes_dir)
+    text = path.read_text(encoding="utf-8")
+    bullet = f"- {clean}\n"
+    heading = "## Tips and tricks"
+    if heading not in text:
+        text = text.rstrip() + f"\n\n{heading}\n\n" + bullet
+        path.write_text(text, encoding="utf-8")
+        return path
+    start = text.index(heading) + len(heading)
+    nxt = re.search(r"(?m)^## ", text[start:])
+    end = start + (nxt.start() if nxt else len(text))
+    section = text[start:end].rstrip()
+    new_section = (section + "\n" if section else "\n\n") + bullet
+    tail = text[end:]
+    updated = text[:start] + new_section + (("\n" + tail) if tail else "")
+    path.write_text(updated, encoding="utf-8")
+    return path
+
+
 def strip_frontmatter(text: str) -> str:
     body = (text or "").lstrip("\ufeff").strip()
     if body.startswith("---"):
@@ -57,38 +110,24 @@ def strip_frontmatter(text: str) -> str:
     return body.strip()
 
 
-def ensure_code_section(body: str, code: str) -> str:
-    """Put the user's code into ## Code exactly as written."""
-    fence = f"```python\n{code.rstrip()}\n```"
-    match = re.search(r"(?m)^## Code[ \t]*$", body)
-    if match:
-        rest = body[match.end() :]
-        nxt = re.search(r"(?m)^## ", rest)
-        end = match.end() + (nxt.start() if nxt else len(rest))
-        tail = body[end:].lstrip("\n")
-        return body[: match.end()] + "\n\n" + fence + "\n\n" + tail
-    return body.rstrip() + "\n\n## Code\n\n" + fence + "\n"
-
-
-def ensure_topic_link(body: str, category: str) -> str:
+def ensure_topic_section(body: str, category: str) -> str:
+    """Make sure the top ## Topic section contains the category wikilink."""
     link = f"[[{category}]]"
-    if link in body:
+    body = body.strip()
+    match = re.search(r"(?m)^## Topic[ \t]*$", body)
+    if match is None:
+        return f"## Topic\n\n{link}\n\n{body}" if body else f"## Topic\n\n{link}"
+    rest = body[match.end() :]
+    nxt = re.search(r"(?m)^## ", rest)
+    end = match.end() + (nxt.start() if nxt else len(rest))
+    if link in body[match.end() : end]:
         return body
-    match = re.search(r"(?m)^## Links[ \t]*$", body)
-    line = f"- {link}"
-    if match:
-        rest = body[match.end() :]
-        nxt = re.search(r"(?m)^## ", rest)
-        end = match.end() + (nxt.start() if nxt else len(rest))
-        tail = body[end:].lstrip("\n")
-        return body[:end].rstrip() + "\n" + line + "\n\n" + tail
-    return body.rstrip() + f"\n\n## Links\n\n{line}\n"
+    return body[: match.end()] + f"\n\n{link}" + body[match.end() :]
 
 
-def build_problem_note(problem: Problem, body_md: str, code: str, solved: bool) -> str:
+def build_problem_note(problem: Problem, body_md: str, solved: bool) -> str:
     body = strip_frontmatter(body_md)
-    body = ensure_code_section(body, code)
-    body = ensure_topic_link(body, problem.category)
+    body = ensure_topic_section(body, problem.category)
     return problem_frontmatter(problem, solved) + "\n" + body.strip() + "\n"
 
 
@@ -137,7 +176,7 @@ def note_exists(notes_dir: Path, problem: Problem) -> bool:
 
 
 def index_text(problems: list[Problem], notes_dir: Path) -> str:
-    lines = ["# NeetCode 150", ""]
+    lines = ["# NeetCode 150", "", f"General tips: [[Overall]]", ""]
     for category in categories(problems):
         lines.append(f"## [[{category}]]")
         lines.append("")
@@ -173,6 +212,7 @@ def save_problem_note(
         topic_path.write_text(_replace_problems_section(old, existing), encoding="utf-8")
         touched.append(topic_path)
 
+    touched.append(ensure_overall_note(notes_dir))
     touched.append(write_index(notes_dir, problems))
     return touched
 
@@ -187,24 +227,33 @@ def write_topic_note(notes_dir: Path, category: str, content: str) -> Path:
 PROBLEM_SYSTEM_PROMPT = """You write short study notes in Markdown for the user's Obsidian vault.
 Output only the note body. Do not write YAML frontmatter or a title heading.
 Use these exact second-level headings in this order:
+## Topic
 ## Question
+## Example
 ## My approach
 ## Why it works
 ## Complexity
+## Code
 ## What to remember
-## Tests
-## Links
 
 Rules:
 - Use plain, simple English. Short sentences.
-- ## Question: a short version of the problem statement. Do not paste long examples.
+- ## Topic: start with the exact topic wikilink [[<Category>]] for this problem, then one short sentence that says what this topic is about. Use the exact category name from the list.
+- ## Question: a short version of the problem statement. Keep it short.
+- ## Example: one test case with its answer, so the reader can see how the problem works. Show it like:
+  ```
+  Input: nums = [2,7,11,15], target = 9
+  Output: [0,1]
+  ```
+  Add one short line that explains why the output is correct. Take the example from the LeetCode statement or from the user's tests. Do not invent one. If you have no real example, write one short line that says so.
 - ## My approach: explain the user's own code step by step. Do not swap in a different solution.
 - ## Why it works: the key idea and why the code is correct.
 - ## Complexity: time and space, with one short reason each.
+- ## Code: a short snippet of the core solving part of the user's code. Keep the user's variable names. Add 1 to 4 short comments inside the code to explain the key steps. Do not include test code or the whole file.
 - ## What to remember: 2 to 4 bullets for review.
-- ## Tests: one short line about the test run result.
-- ## Links: include the topic wikilink [[<Category>]] and up to 3 related topic wikilinks from the category list. Use only exact category names from the list. Do not invent problem note names.
-- The app adds the ## Code section with the user's code. Do not add a ## Code section yourself.
+- Do not add a ## Tests section or a ## Links section.
+- Do not invent problem note names. The only wikilink allowed is the topic wikilink in ## Topic.
+- If a topic note is given, use its description for the one-line topic sentence.
 - If the match or the statement is unclear, say so in one line under ## Question instead of inventing details.
 """
 
@@ -213,7 +262,6 @@ def build_problem_draft_messages(
     problem: Problem,
     statement_md: str,
     code: str,
-    test_summary: str,
     topic_note_text: str,
     problems: list[Problem],
 ) -> list[dict]:
@@ -227,7 +275,6 @@ def build_problem_draft_messages(
         f"All topic categories: {category_list}\n\n"
         f"LeetCode statement:\n{statement[:8000]}\n\n"
         f"User's code:\n```python\n{code[:8000]}\n```\n\n"
-        f"Test run result: {test_summary}\n\n"
         f"Current topic note ({problem.category}):\n{topic}\n\n"
         "Write the note body now."
     )

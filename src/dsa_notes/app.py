@@ -12,7 +12,7 @@ from typing import Any, Callable
 
 from textual.app import App, ComposeResult
 from textual.binding import Binding
-from textual.containers import Horizontal, Vertical
+from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.widgets import Footer, Input, Markdown, RichLog, Static
 
 from . import notes, solutions, sync
@@ -21,7 +21,7 @@ from .config import Config
 from .leetcode import LeetCodeError, ProblemStatement, fetch_problem
 from .llm import LLMClient
 from .match import saved_match_for, suggest_match
-from .state import save_match
+from .state import load_state, save_match
 
 
 @dataclass
@@ -40,7 +40,8 @@ class DsaNotesApp(App):
     #left { width: 1fr; border: round $primary; }
     #right { width: 1fr; border: round $accent; padding: 0 1; }
     #chat { height: 1fr; padding: 0 1; }
-    #preview { height: 1fr; }
+    #preview-scroll { height: 1fr; }
+    #preview { height: auto; }
     #preview-banner { height: auto; padding: 0 0 1 0; color: $warning; text-style: bold; }
     #input { dock: bottom; }
     Screen.preview-full #left { display: none; }
@@ -52,6 +53,10 @@ class DsaNotesApp(App):
         Binding("r", "retry", "Retry"),
         Binding("s", "skip", "Skip"),
         Binding("f", "toggle_preview", "Full preview"),
+        Binding("up", "scroll_preview('up')", "Scroll up", show=False),
+        Binding("down", "scroll_preview('down')", "Scroll down", show=False),
+        Binding("pageup", "scroll_preview('page_up')", "Preview page up", show=False),
+        Binding("pagedown", "scroll_preview('page_down')", "Preview page down", show=False),
         Binding("i", "focus_input", "Type"),
         Binding("escape", "leave_input", "Chat keys", show=False),
         Binding("ctrl+q", "quit", "Quit"),
@@ -69,6 +74,8 @@ class DsaNotesApp(App):
         self.note_ctx: dict[str, Any] = {}
         self.preview_fullscreen = False
         self.last_sync = "not run yet"
+        self.batch_queue: list[str] = []
+        self.batch_active = False
 
     # ------------------------------------------------------------------ layout
 
@@ -78,7 +85,8 @@ class DsaNotesApp(App):
                 yield RichLog(id="chat", wrap=True, highlight=False, markup=False)
             with Vertical(id="right"):
                 yield Static("Preview — nothing yet", id="preview-banner")
-                yield Markdown("Nothing yet.", id="preview")
+                with VerticalScroll(id="preview-scroll"):
+                    yield Markdown("Nothing yet.", id="preview")
         yield Input(
             placeholder="/note <file>   /notes   /status   /help   —   Enter sends, Esc returns to chat keys",
             id="input",
@@ -115,10 +123,6 @@ class DsaNotesApp(App):
 
     def _set_busy(self, busy: bool) -> None:
         self.busy = busy
-        try:
-            self.query_one("#input", Input).disabled = busy
-        except Exception:
-            pass
 
     def _set_preview(self, text: str, banner: str) -> None:
         try:
@@ -192,9 +196,15 @@ class DsaNotesApp(App):
                 self._say(self._help_text())
             elif cmd == "/note":
                 if not arg:
-                    self._say("Usage: /note <file>   e.g. /note 2sum.py")
+                    self._say("Usage: /note <file or problem>   e.g. /note two sum or /note 1")
                 else:
                     self.start_note_flow(arg)
+            elif cmd == "/topic":
+                self._start_topic_command(arg)
+            elif cmd == "/overall":
+                self._add_overall_tip(arg)
+            elif cmd == "/batch":
+                self._start_batch(arg)
             elif cmd == "/notes":
                 self._say(self._notes_text())
             elif cmd == "/status":
@@ -216,7 +226,11 @@ class DsaNotesApp(App):
     def _help_text(self) -> str:
         return (
             "Commands:\n"
-            "  /note <file>   start a note for a solution file (e.g. /note 2sum.py)\n"
+            "  /note <file or problem>  start a note (e.g. /note 2sum, /note two sum, /note 1)\n"
+            "  /topic <name>  draft the topic note for a category (e.g. /topic Arrays & Hashing)\n"
+            "  /overall <tip> add a general tip to Overall.md\n"
+            "  /batch [files] queue files and review their drafts one by one\n"
+            "                 (no files: all files that have no note yet)\n"
             "  /notes         list saved notes\n"
             "  /status        show config, key, sync and draft state\n"
             "  /help          this help\n"
@@ -228,6 +242,7 @@ class DsaNotesApp(App):
             "  r  ask the model for a new draft\n"
             "  s  skip and discard the draft\n"
             "  f  toggle full-screen preview\n"
+            "  Up/Down, PageUp/PageDown  scroll the preview\n"
             "  i  type a message or answer\n"
             "  Esc  leave the input box\n"
             "  Ctrl+Q  quit"
@@ -296,12 +311,154 @@ class DsaNotesApp(App):
 
     # ------------------------------------------------------------------ note flow
 
+    def _start_batch(self, arg: str) -> None:
+        if self.busy:
+            self._say("Still working. Wait for the current step to finish.")
+            return
+        if arg.strip():
+            try:
+                names = shlex.split(arg)
+            except ValueError:
+                names = arg.split()
+        else:
+            names = []
+            for path in solutions.list_solution_files(self.cfg.solutions_dir):
+                saved = saved_match_for(self.cfg.state_path, path.name, self.problems)
+                if saved is None or not notes.note_exists(self.cfg.notes_dir, saved):
+                    names.append(path.name)
+        if not names:
+            self._say("Nothing to do. Every solution file already has a note.")
+            return
+        self.batch_queue = list(names)
+        self.batch_active = True
+        self._say(
+            f"Batch: {len(names)} file(s) queued. "
+            "Approve or skip each draft; the next file starts by itself.\n"
+            "Type skip during a file to move on to the next one."
+        )
+        self._next_batch_item()
+
+    def _next_batch_item(self) -> None:
+        if not self.batch_queue:
+            self.batch_active = False
+            self._say("Batch finished.")
+            return
+        name = self.batch_queue.pop(0)
+        left = len(self.batch_queue)
+        self._say(f"Batch: next is {name} ({left} more after this).")
+        self.start_note_flow(name)
+
+    def _finish_item(self) -> None:
+        if self.batch_active:
+            self._next_batch_item()
+
+    def _add_overall_tip(self, tip: str) -> None:
+        if not tip:
+            self._say("Usage: /overall <tip>   e.g. /overall use a hash map to cut O(n^2) to O(n)")
+            return
+        try:
+            path = notes.append_overall_tip(self.cfg.notes_dir, tip)
+        except (OSError, ValueError) as exc:
+            self._say(f"Could not write Overall.md: {exc}")
+            return
+        self._say(f"Saved tip to {path.name}.")
+        result = sync.commit_and_push(self.cfg.notes_dir, "notes: overall tip")
+        self.last_sync = result.message
+        self._say(result.message if result.ok else f"Sync: {result.message}")
+
+    def _start_topic_command(self, arg: str) -> None:
+        if not arg:
+            self._say("Usage: /topic <category>   e.g. /topic Arrays & Hashing")
+            return
+        categories = {p.category for p in self.problems}
+        match = next((c for c in categories if c.lower() == arg.lower()), None)
+        if match is None:
+            self._say(f"Unknown topic: {arg}. Type /notes to see categories.")
+            return
+        if not self.client.configured:
+            self._say(
+                f"API key is missing. Put your key on one line in {self.cfg.key_path} and restart."
+            )
+            return
+        self._start_topic_flow(match)
+
     def start_note_flow(self, name: str) -> None:
         try:
             path = solutions.find_solution_file(self.cfg.solutions_dir, name)
-        except (ValueError, FileNotFoundError) as exc:
+        except ValueError as exc:
             self._say(str(exc))
             return
+        except FileNotFoundError:
+            self._smart_start_note_flow(name)
+            return
+        self._begin_note_flow(path)
+
+    def _smart_start_note_flow(self, name: str) -> None:
+        query = name.strip().strip("`'\"")
+        problem = self._problem_for_query(query)
+        if problem is not None:
+            matches = load_state(self.cfg.state_path).get("matches", {})
+            for filename, slug in matches.items():
+                if slug == problem.slug:
+                    saved = self.cfg.solutions_dir / filename
+                    if saved.is_file():
+                        self._say(f"Using saved match: {filename} -> {problem.display}.")
+                        self._begin_note_flow(saved)
+                        return
+            query = problem.title
+        candidates = solutions.suggest_solution_files(self.cfg.solutions_dir, query)
+        if not candidates:
+            files = [p.name for p in solutions.list_solution_files(self.cfg.solutions_dir)]
+            self._say(
+                f"No file matches '{name}'.\n"
+                f"Files in the folder: {', '.join(files) or 'none'}"
+            )
+            self._finish_item()
+            return
+        if len(candidates) == 1:
+            self._begin_note_flow(candidates[0])
+            return
+        options = "\n".join(f"  {i}. {p.name}" for i, p in enumerate(candidates, 1))
+        self._ask(
+            f"Which file did you mean for '{name}'?\n{options}\nType a number, or skip.",
+            lambda text: self._answer_file_choice(text, candidates),
+        )
+
+    def _problem_for_query(self, query: str):
+        raw = query.strip().strip("`'\" ")
+        if not raw:
+            return None
+        number = raw.lstrip("#")
+        if number.isdigit():
+            return find_by_number(self.problems, int(number))
+        found = find_problem(self.problems, raw.lower().replace(" ", "-"))
+        if found:
+            return found
+        for problem in self.problems:
+            if problem.title.lower() == raw.lower():
+                return problem
+        return None
+
+    def _answer_file_choice(self, text: str, candidates: list[Path]) -> None:
+        answer = text.strip().lower()
+        if answer in ("skip", "s", "stop", "cancel"):
+            self._say("Skipped. Nothing was saved.")
+            self._finish_item()
+            return
+        if answer.isdigit() and 1 <= int(answer) <= len(candidates):
+            self._begin_note_flow(candidates[int(answer) - 1])
+            return
+        try:
+            path = solutions.find_solution_file(self.cfg.solutions_dir, text)
+        except (ValueError, FileNotFoundError):
+            self._ask(
+                "Type a valid number from the list, a file name, or skip.",
+                lambda next_text: self._answer_file_choice(next_text, candidates),
+            )
+            return
+        self._begin_note_flow(path)
+
+    def _begin_note_flow(self, path: Path) -> None:
         self._clear_note_ctx()
         self.note_ctx = {"path": path, "filename": path.name}
         self._say(f"Starting note flow for {path.name}.")
@@ -333,6 +490,7 @@ class DsaNotesApp(App):
         if answer in ("skip", "no", "stop", "s"):
             self._say(f"Skipped {self.note_ctx.get('filename', 'file')}.")
             self._clear_note_ctx()
+            self._finish_item()
         elif answer in ("draft", "yes", "y", "anyway", "continue", "c"):
             self.note_ctx["solved"] = False
             self._continue_to_match()
@@ -350,6 +508,7 @@ class DsaNotesApp(App):
         elif answer in ("skip", "no", "stop", "s"):
             self._say(f"Skipped {self.note_ctx.get('filename', 'file')}.")
             self._clear_note_ctx()
+            self._finish_item()
         else:
             self._ask("Type 'solved' to continue, or 'skip' to stop.", self._answer_tests_unclear)
 
@@ -403,6 +562,7 @@ class DsaNotesApp(App):
         if answer in ("skip", "s", "stop", "cancel"):
             self._say("Skipped. Nothing was saved.")
             self._clear_note_ctx()
+            self._finish_item()
             return
         if answer in ("y", "yes", "confirm", "ok"):
             self._match_confirmed(self.note_ctx["pick"])
@@ -431,6 +591,7 @@ class DsaNotesApp(App):
         if text.strip().lower() in ("skip", "s", "stop", "cancel"):
             self._say("Skipped. Nothing was saved.")
             self._clear_note_ctx()
+            self._finish_item()
             return
         chosen = self._resolve_choice(text)
         if chosen is not None:
@@ -463,20 +624,24 @@ class DsaNotesApp(App):
         self.note_ctx["statement"] = ""
         self._say(f"LeetCode fetch failed: {value}")
         self._ask(
-            "Type 'retry' to fetch again, or 'draft' to write the note from your tests.",
+            "Type 'retry' to fetch again, 'draft' to write the note from your tests, or 'skip' to move on.",
             self._answer_pull,
         )
 
     def _answer_pull(self, text: str) -> None:
         answer = text.strip().lower()
-        if answer in ("retry", "r", "try again"):
+        if answer in ("skip", "s", "stop", "cancel"):
+            self._say("Skipped. Nothing was saved.")
+            self._clear_note_ctx()
+            self._finish_item()
+        elif answer in ("retry", "r", "try again"):
             self._fetch_statement(self.note_ctx["problem"])
         elif answer in ("draft", "d", "continue", "c"):
             self.note_ctx["statement"] = ""
             self._start_problem_draft()
         else:
             self._ask(
-                "Type 'retry' to fetch again, or 'draft' to write the note from your tests.",
+                "Type 'retry' to fetch again, 'draft' to write the note from your tests, or 'skip' to move on.",
                 self._answer_pull,
             )
 
@@ -484,7 +649,6 @@ class DsaNotesApp(App):
         problem: Problem = self.note_ctx["problem"]
         path: Path = self.note_ctx["path"]
         code = path.read_text(encoding="utf-8", errors="replace")
-        test: solutions.TestResult = self.note_ctx["test"]
         solved = bool(self.note_ctx.get("solved", True))
         statement = str(self.note_ctx.get("statement", ""))
         topic_path = self.cfg.notes_dir / problem.topic_relpath
@@ -494,21 +658,21 @@ class DsaNotesApp(App):
                 topic_text = topic_path.read_text(encoding="utf-8")
             except OSError:
                 topic_text = ""
-        test_text = f"{test.status}: {test.reason}\n{test.output[-1500:]}"
         messages = notes.build_problem_draft_messages(
-            problem, statement, code, test_text, topic_text, self.problems
+            problem, statement, code, topic_text, self.problems
         )
         self._bg(
             f"Drafting note for {problem.problem_name}",
             lambda: self.client.chat(messages),
-            lambda body: self._show_problem_draft(body, problem, code, solved),
+            lambda body: self._show_problem_draft(body, problem, solved),
         )
 
-    def _show_problem_draft(self, body: str, problem: Problem, code: str, solved: bool) -> None:
+    def _show_problem_draft(self, body: str, problem: Problem, solved: bool) -> None:
         try:
-            content = notes.build_problem_note(problem, body, code, solved)
+            content = notes.build_problem_note(problem, body, solved)
         except Exception as exc:  # noqa: BLE001
             self._say(f"Could not build note: {exc}")
+            self._finish_item()
             return
         self.draft = Draft(
             kind="problem",
@@ -553,6 +717,9 @@ class DsaNotesApp(App):
     # ------------------------------------------------------------------ actions
 
     def _require_draft(self) -> Draft | None:
+        if self.busy:
+            self._say("Still working. Wait for the current step to finish.")
+            return None
         if self.draft is None:
             self._say("No draft open. Start one with /note <file>.")
             return None
@@ -595,6 +762,7 @@ class DsaNotesApp(App):
         elif answer in ("skip", "s", "stop", "cancel"):
             self._clear_draft()
             self._say("Kept the old note. Draft discarded; nothing was saved.")
+            self._finish_item()
         else:
             self._ask(
                 "Type 'replace' to overwrite it, 'new' to keep the old note and start a new draft, or 'skip' to stop.",
@@ -615,12 +783,19 @@ class DsaNotesApp(App):
         topic_path = self.cfg.notes_dir / problem.topic_relpath
         if not topic_path.exists():
             if self.client.configured:
+                self._say(
+                    f"Topic note {problem.topic_relpath} is missing. "
+                    "Drafting it now. This can take a minute."
+                )
                 self._start_topic_flow(problem.category)
             else:
                 self._say(
                     f"Topic note {problem.topic_relpath} does not exist yet. "
                     "Set the API key and run the flow again to draft it."
                 )
+                self._finish_item()
+        else:
+            self._finish_item()
 
     def _save_topic(self, category: str, content: str) -> None:
         try:
@@ -633,6 +808,7 @@ class DsaNotesApp(App):
         result = sync.commit_and_push(self.cfg.notes_dir, f"notes: topic {category}")
         self.last_sync = result.message
         self._say(result.message if result.ok else f"Sync: {result.message}")
+        self._finish_item()
 
     def action_edit(self) -> None:
         draft = self._require_draft()
@@ -676,6 +852,7 @@ class DsaNotesApp(App):
             return
         self._clear_draft()
         self._say("Draft discarded. Nothing was saved.")
+        self._finish_item()
 
     def action_toggle_preview(self) -> None:
         self.preview_fullscreen = not self.preview_fullscreen
@@ -683,6 +860,20 @@ class DsaNotesApp(App):
             self.screen.set_class(self.preview_fullscreen, "preview-full")
         except Exception:
             pass
+
+    def action_scroll_preview(self, direction: str) -> None:
+        try:
+            view = self.query_one("#preview-scroll", VerticalScroll)
+        except Exception:
+            return
+        if direction == "up":
+            view.scroll_up(animate=False)
+        elif direction == "down":
+            view.scroll_down(animate=False)
+        elif direction == "page_up":
+            view.scroll_page_up(animate=False)
+        elif direction == "page_down":
+            view.scroll_page_down(animate=False)
 
     def action_focus_input(self) -> None:
         self.query_one("#input", Input).focus()

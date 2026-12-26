@@ -4,8 +4,7 @@ from dsa_notes.catalogue import find_problem, load_catalogue
 from dsa_notes.notes import (
     build_problem_note,
     build_topic_note,
-    ensure_code_section,
-    ensure_topic_link,
+    ensure_topic_section,
     existing_problem_notes,
     note_exists,
     problem_frontmatter,
@@ -35,58 +34,43 @@ def test_strip_frontmatter():
     assert strip_frontmatter(text) == "## Question\n\nHello"
 
 
-def test_ensure_code_section_replaces_or_adds_exact_code():
-    code = "def f(x):\n    return x + 1\n"
-    body = "## Question\n\nQ\n\n## Code\n\n```python\nold()\n```\n\n## Why it works\n\nY"
-    out = ensure_code_section(body, code)
-    assert "```python\ndef f(x):\n    return x + 1\n```" in out
-    assert "old()" not in out
-    assert out.index("## Code") < out.index("## Why it works")
-    assert out.index("## Why it works") < len(out)
+def test_ensure_topic_section_adds_category_link_at_top():
+    body = "## Question\n\nQ"
+    out = ensure_topic_section(body, "Arrays & Hashing")
+    assert out.startswith("## Topic\n\n[[Arrays & Hashing]]")
+    assert out.index("## Topic") < out.index("## Question")
 
-    body_no_code = "## Question\n\nQ\n"
-    out2 = ensure_code_section(body_no_code, code)
-    assert "## Code" in out2
-    assert "def f(x):\n    return x + 1" in out2
+    already = "## Topic\n\n[[Arrays & Hashing]] — Lists and maps.\n\n## Question\n\nQ"
+    assert ensure_topic_section(already, "Arrays & Hashing") == already
 
-
-def test_ensure_topic_link():
-    body = "## Question\n\nQ\n\n## Links\n\n- [[Graphs]]"
-    out = ensure_topic_link(body, "Arrays & Hashing")
-    links_part = out[out.index("## Links") :]
-    assert "- [[Arrays & Hashing]]" in links_part
-    assert "- [[Graphs]]" in links_part
-    assert out.count("## Links") == 1
-
-    body2 = "## Question\n\nQ"
-    out2 = ensure_topic_link(body2, "Arrays & Hashing")
-    assert "## Links" in out2
-    assert "- [[Arrays & Hashing]]" in out2
-
-    already = "## Links\n\n- [[Arrays & Hashing]]"
-    assert ensure_topic_link(already, "Arrays & Hashing") == already
+    missing_link = "## Topic\n\nLists and maps.\n\n## Question\n\nQ"
+    fixed = ensure_topic_section(missing_link, "Arrays & Hashing")
+    topic_part = fixed[: fixed.index("## Question")]
+    assert "[[Arrays & Hashing]]" in topic_part
+    assert fixed.count("## Topic") == 1
 
 
-def test_build_problem_note_uses_catalogue_frontmatter_and_user_code():
+def test_build_problem_note_uses_catalogue_frontmatter_and_model_body():
     problems = load_catalogue()
     problem = find_problem(problems, "two-sum")
-    code = "def twoSum(nums, target):\n    pass\n"
     model_body = (
-        "---\ntype: wrong\n---\n\n## Question\n\nFind two numbers.\n\n"
-        "## My approach\n\nUse a hash map.\n\n## Links\n\n- [[Arrays & Hashing]]\n"
+        "---\ntype: wrong\n---\n\n## Topic\n\n[[Arrays & Hashing]] — Lists and maps.\n\n"
+        "## Question\n\nFind two numbers.\n\n"
+        "## Code\n\n```python\nfor i in range(n):\n    # check complement\n    pass\n```\n"
     )
-    note = build_problem_note(problem, model_body, code, solved=True)
+    note = build_problem_note(problem, model_body, solved=True)
     assert note.startswith("---\ntype: problem\nproblem: 1\n")
     assert "type: wrong" not in note
     assert "title: \"Two Sum\"" in note
-    assert "```python\ndef twoSum(nums, target):\n    pass\n```" in note
     assert "## Question" in note
+    assert "# check complement" in note
+    assert note.index("## Topic") < note.index("## Question")
 
 
 def test_save_problem_note_updates_topic_list_and_index(tmp_path: Path):
     problems = load_catalogue()
     problem = find_problem(problems, "two-sum")
-    note = build_problem_note(problem, "## Question\n\nQ", "print('hi')", True)
+    note = build_problem_note(problem, "## Question\n\nQ", True)
 
     # Building the draft writes nothing.
     assert not list(tmp_path.rglob("*.md"))

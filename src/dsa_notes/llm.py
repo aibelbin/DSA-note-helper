@@ -7,6 +7,9 @@ import urllib.error
 import urllib.request
 
 
+USER_AGENT = "dsa-notes/0.1"
+
+
 class LLMError(Exception):
     """Raised when the model API call fails."""
 
@@ -41,6 +44,7 @@ class LLMClient:
                 "Content-Type": "application/json",
                 "Authorization": f"Bearer {self.api_key}",
                 "Accept": "application/json",
+                "User-Agent": USER_AGENT,
             },
             method="POST",
         )
