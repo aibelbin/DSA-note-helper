@@ -47,8 +47,12 @@ through my VPS `fox` so both laptops have the same notes.
 - Python 3.12, `uv` for install and run (already used by the solutions repo).
 - `ssh fox` already works from this laptop (`~/.ssh/config`, host `fox`).
 - The AI model comes from an OpenAI-compatible HTTP API. Provider, base URL,
-  model, and key are in local config, not in code. Default suggestion: Groq
-  (my opencode config uses `groq/openai/gpt-oss-120b`).
+  model, and key are in local config, not in code. Default pick: the Freebuff
+  API (`base_url = https://api.freebuff.page/v1`, model
+  `deepseek/deepseek-v4-flash`), with a free key from my Freebuff account.
+  Freebuff API access opens from a waitlist. If my key is not ready yet, I can
+  switch `api_base_url`, `model`, and the key file to another
+  OpenAI-compatible provider without code changes.
 - LeetCode statement fetching uses the public `https://leetcode.com/graphql`
   endpoint. It needs no login, can be rate limited, and can fail. The app
   caches each fetched problem locally so a later run does not need the network.
@@ -215,8 +219,8 @@ Obsidian.
 ```toml
 notes_dir = "/home/aibel/dsa-notes"
 solutions_dir = "/home/aibel/Documents/Code/neetcode"
-api_base_url = "https://api.groq.com/openai/v1"
-model = "openai/gpt-oss-120b"
+api_base_url = "https://api.freebuff.page/v1"
+model = "deepseek/deepseek-v4-flash"
 ```
 `~/.config/dsa-notes/api_key` (mode 600): just the key on one line.
 `~/.config/dsa-notes/state.json`: confirmed file -> problem matches.
@@ -236,4 +240,6 @@ model = "openai/gpt-oss-120b"
 
 ## Open item
 
-- Which LLM API key I will use (Groq assumed until I say otherwise).
+- Freebuff API key: I get it from my Freebuff account (Developer API). The
+  app reads it from `~/.config/dsa-notes/api_key`. If the waitlist holds it
+  back, I use another OpenAI-compatible provider until it opens.
